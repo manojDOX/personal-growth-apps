@@ -5,32 +5,32 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.PowerManager
 import android.provider.Settings
-import androidx.core.app.NotificationManagerCompat
 import com.selfapps.guardlock.service.GuardDeviceAdmin
 import com.selfapps.guardlock.service.Hardening
 import com.selfapps.guardlock.service.LockAccessibilityService
 import com.selfapps.guardlock.usage.UsageCollector
 
-/** Health checks for everything the lock depends on. Also what the heartbeat reports. */
+/** Health checks for everything the lock depends on. */
 object Perms {
     data class Snapshot(
         val accessibility: Boolean,
         val batteryExempt: Boolean,
         val deviceAdmin: Boolean,
-        val notifications: Boolean,
         val usageAccess: Boolean,
-        /** Device-owner mode: new users, profiles, safe mode and uninstall are blocked by Android. */
+        /** WRITE_SECURE_SETTINGS granted over USB: needed for grayscale and the user-switcher block. */
+        val secureSettings: Boolean,
+        /** Device-owner mode: Android itself blocks new users, profiles, safe mode and uninstall. */
         val hardened: Boolean,
     ) {
-        val allGood get() = accessibility && batteryExempt && deviceAdmin && notifications && usageAccess
+        val allGood get() = accessibility && batteryExempt && deviceAdmin && usageAccess && secureSettings
     }
 
     fun snapshot(ctx: Context) = Snapshot(
         accessibility = accessibilityOn(ctx),
         batteryExempt = batteryExempt(ctx),
         deviceAdmin = deviceAdmin(ctx),
-        notifications = NotificationManagerCompat.from(ctx).areNotificationsEnabled(),
         usageAccess = UsageCollector.hasAccess(ctx),
+        secureSettings = SystemGuard.canWrite(ctx),
         hardened = Hardening.isDeviceOwner(ctx),
     )
 

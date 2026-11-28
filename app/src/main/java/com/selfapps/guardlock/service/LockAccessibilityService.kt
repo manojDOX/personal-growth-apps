@@ -1,7 +1,9 @@
 package com.selfapps.guardlock.service
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Intent
+import android.database.ContentObserver
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -11,43 +13,77 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import com.selfapps.guardlock.data.Prefs
 import com.selfapps.guardlock.lock.LockEngine
+import com.selfapps.guardlock.lock.SystemGuard
 import com.selfapps.guardlock.ui.LockActivity
 
 /**
- * Watches which app comes to the foreground and covers it with [LockActivity] when blocked.
+ * The one always-on part of GuardLock. Android keeps it alive and restarts it after a reboot,
+ * so no foreground service, no notification and no polling are needed.
  *
- * Battery: nothing here polls. The service wakes only on window changes, when a new rule set
- * arrives ([LockEngine] listener), and once when a timed unlock runs out.
+ * It does four jobs:
+ *  1. Cover a locked app: hide it first (Home), then show [LockActivity].
+ *  2. Keep grayscale on and the user switcher off ([SystemGuard]). A settings observer reverts
+ *     any change within milliseconds.
+ *  3. Close the Settings screens that add users/guests/profiles.
+ *  4. Close GuardLock's own Force stop / Uninstall / Accessibility-off pages in Settings.
+ *     (Unless a "Settings" unlock was earned. See [com.selfapps.guardlock.lock.Unlock].)
  *
- * It also blocks the Settings screens that add users or profiles. A new Android user would not
- * have GuardLock installed, so it would bypass every lock. This is best effort and depends on the
- * phone brand's screen text; full protection needs device-owner mode (see [Hardening]).
+ * About the race: a lock that is drawn after the app opens leaves a tiny gap to tap a button.
+ * So (a) the app is sent Home before the lock screen is drawn, (b) while Settings/System UI is on
+ * screen we also listen to content changes and scan at once (no delay), and (c) the settings
+ * that matter are also guarded by the observer, which does not depend on what is on screen.
+ * Only device-owner mode ([Hardening]) removes the gap completely.
+ *
+ * Battery: window events only. Content-change events are switched on only while Settings or
+ * System UI is in front, and off again when anything else is.
  */
 class LockAccessibilityService : AccessibilityService() {
     private val handler = Handler(Looper.getMainLooper())
     private var currentPkg: String? = null
     private var lastLaunch = 0L
+    private var lastScan = 0L
     private var lastToast = 0L
+    private var contentEvents = false
 
-    private val recheck = Runnable { currentPkg?.let { check(it) } }
-    private val onRulesChanged: () -> Unit = { handler.post(recheck) }
-    private val scanUsers = Runnable { scanForUserCreation() }
+    private val refresh = Runnable { refresh() }
+    private val onChanged: () -> Unit = { handler.post(refresh) }
+
+    private val settingsObserver = object : ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) {
+            SystemGuard.enforce(this@LockAccessibilityService)
+        }
+    }
 
     override fun onServiceConnected() {
-        LockEngine.addListener(onRulesChanged)
-        handler.post(recheck)
+        LockEngine.addListener(onChanged)
+        SystemGuard.watchedUris().forEach {
+            contentResolver.registerContentObserver(it, false, settingsObserver)
+        }
+        refresh()
+    }
+
+    /** Re-apply everything that depends on rules or time. Runs on change, and once per expiry. */
+    private fun refresh() {
+        SystemGuard.enforce(this)
+        currentPkg?.let { check(it) }
+        handler.removeCallbacks(refresh)
+        // An "open for 5 min" window ends: look again exactly then.
+        LockEngine.nextExpiryMs()?.let { handler.postDelayed(refresh, it + 50) }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        event ?: return
         val pkg = event.packageName?.toString() ?: return
+        val watched = pkg == SETTINGS || pkg == SYSTEM_UI
 
-        if (Prefs.pairId != null && (pkg == SETTINGS || pkg == SYSTEM_UI)) {
-            // Screen text appears a moment after the window opens, so look twice.
-            handler.removeCallbacks(scanUsers)
-            handler.postDelayed(scanUsers, 350)
-            handler.postDelayed(scanUsers, 1200)
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            if (watched) scanNow()
+            return
         }
+        if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+
+        setContentEvents(watched)
+        if (watched) scanNow()
 
         // Notification shade / keyboard windows appear over the real app; don't treat them as
         // "the app the user is in", or we'd stop watching the app underneath.
@@ -56,18 +92,23 @@ class LockAccessibilityService : AccessibilityService() {
         if (pkg != packageName) check(pkg)
     }
 
+    private fun setContentEvents(on: Boolean) {
+        if (on == contentEvents) return
+        val info = serviceInfo ?: return
+        info.eventTypes = AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED or
+            (if (on) AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED else 0)
+        serviceInfo = info
+        contentEvents = on
+    }
+
+    // ---------- 1. locked apps ----------
+
     private fun check(pkg: String) {
-        if (pkg == packageName) return
-        if (!LockEngine.isBlocked(pkg)) {
-            // Open for a limited time? Look again exactly when the time runs out.
-            LockEngine.msUntilBlocked(pkg)?.let {
-                handler.removeCallbacks(recheck)
-                handler.postDelayed(recheck, it + 50)
-            }
-            return
-        }
+        if (pkg == packageName || !LockEngine.isBlocked(pkg)) return
+        // Hide the app first. HOME takes effect before our own screen is drawn.
+        performGlobalAction(GLOBAL_ACTION_HOME)
         val now = SystemClock.elapsedRealtime()
-        if (now - lastLaunch < 800) return // debounce bursts of window events
+        if (now - lastLaunch < 600) return // debounce bursts of window events
         lastLaunch = now
         startActivity(
             Intent(this, LockActivity::class.java)
@@ -76,35 +117,46 @@ class LockAccessibilityService : AccessibilityService() {
         )
     }
 
-    // ---------- block "add user / guest / profile" screens ----------
+    // ---------- 3 + 4. Settings screens ----------
 
-    private fun scanForUserCreation() {
+    private fun scanNow() {
+        if (!Prefs.protectUsers && !Prefs.protectSettings) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastScan < 80) return
+        lastScan = now
+
         val root = rootInActiveWindow ?: return
-        val hit = try {
-            containsUserCreation(root, 0)
+        val texts = HashSet<String>()
+        try {
+            collect(root, texts, 0)
         } finally {
             @Suppress("DEPRECATION") root.recycle()
         }
-        if (!hit) return
+
+        val addUser = Prefs.protectUsers && texts.any { it in USER_CREATION_TEXTS }
+        val tamper = Prefs.protectSettings && !LockEngine.isOpen(LockEngine.SETTINGS) &&
+            texts.any { it.contains("guardlock") } && texts.any { it in DANGER_TEXTS }
+        if (!addUser && !tamper) return
+
         performGlobalAction(GLOBAL_ACTION_HOME)
-        val now = SystemClock.elapsedRealtime()
         if (now - lastToast > 3000) {
             lastToast = now
-            Toast.makeText(this, "Adding users or profiles is blocked by GuardLock", Toast.LENGTH_LONG).show()
+            val msg = if (tamper) "GuardLock settings are locked. Request access in the app."
+            else "Adding users or profiles is blocked by GuardLock"
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         }
     }
 
-    private fun containsUserCreation(node: AccessibilityNodeInfo, depth: Int): Boolean {
-        if (depth > 30) return false
-        val text = node.text?.toString()?.trim()?.lowercase()
-        if (text != null && text in USER_CREATION_TEXTS) return true
+    /** All visible texts and descriptions on screen, lower case. */
+    private fun collect(node: AccessibilityNodeInfo, out: MutableSet<String>, depth: Int) {
+        if (depth > 30 || out.size > 600) return
+        node.text?.toString()?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
+        node.contentDescription?.toString()?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }?.let { out.add(it) }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = containsUserCreation(child, depth + 1)
+            collect(child, out, depth + 1)
             @Suppress("DEPRECATION") child.recycle()
-            if (found) return true
         }
-        return false
     }
 
     private fun isTransient(pkg: String): Boolean {
@@ -116,7 +168,8 @@ class LockAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
-        LockEngine.removeListener(onRulesChanged)
+        LockEngine.removeListener(onChanged)
+        contentResolver.unregisterContentObserver(settingsObserver)
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
@@ -137,6 +190,18 @@ class LockAccessibilityService : AccessibilityService() {
             "add a user",
             "new user",
             "create new user",
+        )
+
+        // Buttons/switches that appear on the page of ONE app only when you can stop or remove it.
+        // Combined with the text "guardlock" on the same screen.
+        val DANGER_TEXTS = setOf(
+            "force stop",
+            "uninstall",
+            "disable",
+            "use guardlock",
+            "use service",
+            "deactivate this device admin app",
+            "deactivate",
         )
     }
 }

@@ -7,19 +7,14 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import com.selfapps.guardlock.data.AppUsage
-import com.selfapps.guardlock.data.PairRepository
-import com.selfapps.guardlock.data.Prefs
 import com.selfapps.guardlock.data.UsageDay
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import java.time.ZoneId
-import kotlin.math.abs
 
 /**
  * Screen time per app, read from Android's own usage log (UsageStatsManager). Needs the
  * "Usage access" special permission. Nothing runs in the background to collect it: Android keeps
- * the log, and we read it only when we upload (every ~15 min) or when the app is opened.
+ * the log, and we read it only when the Screen time tab is opened. Nothing leaves the phone.
  */
 object UsageCollector {
     private const val TOP_APPS = 25
@@ -88,25 +83,5 @@ object UsageCollector {
             totals.merge(key.substringBefore('/'), (end - from).coerceAtLeast(0L), Long::plus)
         }
         return totals
-    }
-}
-
-/** Uploads today's and recent days' totals so the partner's phone can chart them. */
-object UsageSync {
-    suspend fun push(ctx: Context) {
-        val pairId = Prefs.pairId ?: return
-        if (!UsageCollector.hasAccess(ctx)) return
-        val today = LocalDate.now()
-        for (i in 0..6) {
-            val date = today.minusDays(i.toLong())
-            val key = date.toString()
-            val last = Prefs.usagePushed(key)
-            // Older days are final: upload once. Today and yesterday can still change.
-            if (i > 1 && last >= 0) continue
-            val day = withContext(Dispatchers.Default) { UsageCollector.day(ctx, date) }
-            if (last >= 0 && abs(day.totalMs - last) < 60_000) continue
-            PairRepository.pushUsage(pairId, day)
-            Prefs.setUsagePushed(key, day.totalMs)
-        }
     }
 }

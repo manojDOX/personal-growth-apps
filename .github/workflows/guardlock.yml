@@ -50,7 +50,7 @@ jobs:
 
   # ---------------------------------------------------------------- CD (needs secrets)
   deploy:
-    name: Deploy (rules + App Distribution)
+    name: Deploy (App Distribution)
     needs: build
     # Only real pushes to the app branch deploy. Pull requests (incl. from forks) never see secrets.
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/guardlock'
@@ -74,16 +74,10 @@ jobs:
         with:
           gradle-version: "8.9"
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
       - name: Restore secret files
         env:
-          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
-          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           FIREBASE_APP_ID: ${{ secrets.FIREBASE_APP_ID }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -91,13 +85,12 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          for v in GOOGLE_SERVICES_JSON_BASE64 KEYSTORE_BASE64 FIREBASE_SERVICE_ACCOUNT_JSON \
-                   FIREBASE_PROJECT_ID FIREBASE_APP_ID KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+          for v in KEYSTORE_BASE64 FIREBASE_SERVICE_ACCOUNT_JSON \
+                   FIREBASE_APP_ID KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
             if [ -z "${!v}" ]; then echo "::error::Missing secret $v in the 'guardlock' environment"; missing=1; fi
           done
           [ "$missing" = 0 ] || exit 1
 
-          echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON" > "$RUNNER_TEMP/service-account.json"
           echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
@@ -109,12 +102,6 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: gradle :app:assembleRelease --stacktrace
-
-      # Rules first, so a new APK never talks to old security rules.
-      - name: Deploy Firestore rules
-        env:
-          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
-        run: npx --yes firebase-tools@13 deploy --only firestore:rules --project "$FIREBASE_PROJECT_ID" --non-interactive
 
       - name: Distribute via Firebase App Distribution
         uses: wzieba/Firebase-Distribution-Github-Action@v1
@@ -133,4 +120,4 @@ jobs:
 
       - name: Remove secret files
         if: always()
-        run: rm -f app/google-services.json "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/service-account.json"
+        run: rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/service-account.json"

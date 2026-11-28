@@ -2,41 +2,66 @@ package com.selfapps.guardlock.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.provider.Settings
 
 /** Tiny synchronous store, readable from the accessibility service without any async hop. */
 object Prefs {
     private lateinit var sp: SharedPreferences
+    private lateinit var appCtx: Context
 
     fun init(ctx: Context) {
-        sp = ctx.applicationContext.getSharedPreferences("guardlock", Context.MODE_PRIVATE)
+        appCtx = ctx.applicationContext
+        sp = appCtx.getSharedPreferences("guardlock", Context.MODE_PRIVATE)
     }
 
-    /** Data layout version. Older layouts (one-way guardian/guarded) are wiped on upgrade. */
+    /** Data layout version. Older layouts (guardian / Firebase) are wiped on upgrade. */
     var schema: Int
         get() = sp.getInt("schema", 0)
         set(value) {
             sp.edit().putInt("schema", value).apply()
         }
 
-    var pairId: String?
-        get() = sp.getString("pairId", null)
+    /** Locked apps, as JSON. Survives reboot, so every lock is back before the user can act. */
+    var lockedJson: String
+        get() = sp.getString("locked", "[]") ?: "[]"
         set(value) {
-            sp.edit().putString("pairId", value).apply()
+            sp.edit().putString("locked", value).apply()
         }
 
-    /** Last known rule set, so locks keep working offline and right after a reboot. */
-    var rulesJson: String
-        get() = sp.getString("rules", "[]") ?: "[]"
+    /** Pending unlock requests, as JSON. See [com.selfapps.guardlock.lock.Unlock]. */
+    var pendingJson: String
+        get() = sp.getString("pending", "{}") ?: "{}"
         set(value) {
-            sp.edit().putString("rules", value).apply()
+            sp.edit().putString("pending", value).apply()
         }
 
-    /** Total (ms) last uploaded for a day, or -1 if that day was never uploaded. */
-    fun usagePushed(date: String): Long = sp.getLong("u_$date", -1L)
+    /** Keep the screen in grayscale. Turning this off for good needs an unlock request. */
+    var grayscale: Boolean
+        get() = sp.getBoolean("grayscale", true)
+        set(value) {
+            sp.edit().putBoolean("grayscale", value).apply()
+        }
 
-    fun setUsagePushed(date: String, totalMs: Long) {
-        sp.edit().putLong("u_$date", totalMs).apply()
-    }
+    /** Keep the multi-user switcher off and block the "add user" screens. */
+    var protectUsers: Boolean
+        get() = sp.getBoolean("protectUsers", true)
+        set(value) {
+            sp.edit().putBoolean("protectUsers", value).apply()
+        }
+
+    /** Block GuardLock's own Force stop / Uninstall / Accessibility-off pages in Settings. */
+    var protectSettings: Boolean
+        get() = sp.getBoolean("protectSettings", true)
+        set(value) {
+            sp.edit().putBoolean("protectSettings", value).apply()
+        }
+
+    /**
+     * Counts phone restarts. A pending unlock request is cancelled by a restart, because after a
+     * restart the monotonic clock starts again and we would have to trust the (changeable) wall clock.
+     */
+    val bootCount: Int
+        get() = Settings.Global.getInt(appCtx.contentResolver, Settings.Global.BOOT_COUNT, 0)
 
     fun clear() {
         sp.edit().clear().apply()

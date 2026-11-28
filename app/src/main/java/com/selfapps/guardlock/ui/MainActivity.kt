@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
-import androidx.compose.runtime.Composable
 import androidx.lifecycle.viewmodel.compose.viewModel
 
 class MainActivity : ComponentActivity() {
@@ -16,13 +15,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
-                Surface(Modifier.fillMaxSize().safeDrawingPadding()) { Root() }
+                Surface(Modifier.fillMaxSize().safeDrawingPadding()) {
+                    HomeScreen(viewModel<MainViewModel>())
+                }
             }
         }
     }
-}
-
-@Composable
-private fun Root(vm: MainViewModel = viewModel()) {
-    if (vm.pairId == null) StartScreen(vm) else HomeScreen(vm)
 }

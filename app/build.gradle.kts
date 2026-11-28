@@ -4,14 +4,6 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-// google-services.json comes from your Firebase project (see README). Without it the
-// project still syncs, but the app will crash at runtime when it touches Firebase.
-if (file("google-services.json").exists()) {
-    apply(plugin = "com.google.gms.google-services")
-} else {
-    logger.warn("WARNING: app/google-services.json is missing - Firebase will not work. See README.md")
-}
-
 android {
     namespace = "com.selfapps.guardlock"
     compileSdk = 35
@@ -68,10 +60,5 @@ dependencies {
     implementation(libs.compose.ui)
     implementation(libs.compose.material3)
 
-    implementation(platform(libs.firebase.bom))
-    implementation(libs.firebase.auth)
-    implementation(libs.firebase.firestore)
-    implementation(libs.coroutines.play.services)
-
-    implementation(libs.work.runtime.ktx)
+    implementation(libs.coroutines.android)
 }

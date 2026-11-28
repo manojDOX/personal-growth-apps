@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -26,9 +28,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.selfapps.guardlock.lock.LockEngine
+import com.selfapps.guardlock.lock.Unlock
 import kotlinx.coroutines.delay
 
-/** Full-screen cover shown over a blocked app. Back and "Go home" both leave to the launcher. */
+/**
+ * Full-screen cover shown over a blocked app. Back and "Go home" both leave to the launcher.
+ * To get in you must pass the wait + code in [UnlockPanel]. That opens the app for 5 minutes.
+ */
 class LockActivity : ComponentActivity() {
     private var pkg by mutableStateOf("")
 
@@ -67,11 +73,11 @@ class LockActivity : ComponentActivity() {
 private fun LockScreen(pkg: String, onHome: () -> Unit, onUnlocked: () -> Unit) {
     BackHandler(onBack = onHome)
 
-    // If the guardian unlocks while this screen is up, drop back into the app automatically.
+    // Safety net: if this app is no longer blocked (for example a request finished), close.
     LaunchedEffect(pkg) {
         while (true) {
             delay(1000)
-            if (!LockEngine.isBlocked(pkg)) {
+            if (pkg.isNotEmpty() && !LockEngine.isBlocked(pkg)) {
                 onUnlocked()
                 break
             }
@@ -79,7 +85,7 @@ private fun LockScreen(pkg: String, onHome: () -> Unit, onUnlocked: () -> Unit) 
     }
 
     Column(
-        Modifier.fillMaxSize().padding(32.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(32.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -91,8 +97,18 @@ private fun LockScreen(pkg: String, onHome: () -> Unit, onUnlocked: () -> Unit) 
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(8.dp))
-        Text("Your partner controls this lock.", textAlign = TextAlign.Center)
-        Spacer(Modifier.height(32.dp))
+        Text(
+            "You locked this app. To open it, wait and finish the task. You get 5 minutes.",
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(24.dp))
         Button(onClick = onHome) { Text("Go home") }
+        Spacer(Modifier.height(24.dp))
+        UnlockPanel(
+            target = pkg,
+            kind = Unlock.Kind.OPEN,
+            idleLabel = "Open for 5 min",
+            onDone = onUnlocked,
+        )
     }
 }

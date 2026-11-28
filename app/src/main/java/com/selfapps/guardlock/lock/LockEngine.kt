@@ -1,28 +1,34 @@
 package com.selfapps.guardlock.lock
 
 import android.os.SystemClock
-import com.selfapps.guardlock.data.AppRule
+import com.selfapps.guardlock.data.LockedApp
 import com.selfapps.guardlock.data.Prefs
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 
 /**
- * In-memory decision point: "should this package be blocked right now?"
+ * The single place that answers "is this blocked right now?".
  *
- * Timed unlocks are converted to a monotonic (elapsedRealtime) deadline the moment a rule set
- * arrives, so changing the wall clock afterwards cannot extend an open window.
- * Everything defaults to LOCKED: if we know nothing, we block.
+ * - The lock list is saved on the phone and loaded at start, so locks are back after a restart.
+ * - Open windows ("open for 5 min") live in memory only and use the monotonic clock. A restart
+ *   or a clock change cannot extend them, and a restart ends them (fail-closed).
+ * - Special targets ([COLOR], [SETTINGS]) use the same open-window mechanism as apps.
  *
- * Listeners are told whenever a new rule set arrives. That lets the accessibility service react
- * at once instead of polling every couple of seconds (a steady battery drain).
+ * Listeners are told on every change, so the accessibility service reacts at once instead of
+ * polling (a steady battery drain).
  */
 object LockEngine {
-    private class Entry(val rule: AppRule, val openUntilElapsed: Long)
+    /** Target name for "colour allowed" (grayscale paused). */
+    const val COLOR = "@color"
+
+    /** Target name for "GuardLock's own Settings pages may be opened". */
+    const val SETTINGS = "@settings"
 
     @Volatile
-    private var entries: Map<String, Entry> = emptyMap()
-
+    private var locked: Map<String, String> = emptyMap() // pkg -> name
+    private val openUntil = ConcurrentHashMap<String, Long>() // target -> elapsedRealtime deadline
     private val listeners = CopyOnWriteArraySet<() -> Unit>()
 
     fun addListener(l: () -> Unit) {
@@ -33,63 +39,62 @@ object LockEngine {
         listeners.remove(l)
     }
 
+    private fun notifyChanged() = listeners.forEach { it() }
+
     fun load() {
-        update(fromJson(Prefs.rulesJson), persist = false, notify = false)
+        locked = fromJson(Prefs.lockedJson).associate { it.pkg to it.name }
     }
 
-    fun update(rules: List<AppRule>, persist: Boolean = true, notify: Boolean = true) {
-        val wall = System.currentTimeMillis()
-        val elapsed = SystemClock.elapsedRealtime()
-        entries = rules.associate { r ->
-            val openUntil = r.unlockUntil?.let { elapsed + (it - wall) } ?: 0L
-            r.pkg to Entry(r, openUntil)
-        }
-        if (persist) Prefs.rulesJson = toJson(rules)
-        if (notify) listeners.forEach { it() }
+    fun apps(): List<LockedApp> =
+        locked.map { LockedApp(it.key, it.value) }.sortedBy { it.name.lowercase() }
+
+    /** Easy to lock: adding is instant and needs no approval. */
+    fun add(items: List<LockedApp>) {
+        locked = locked + items.associate { it.pkg to it.name }
+        Prefs.lockedJson = toJson(apps())
+        notifyChanged()
     }
 
-    fun isBlocked(pkg: String): Boolean {
-        val e = entries[pkg] ?: return false
-        if (!e.rule.locked) return false
-        return SystemClock.elapsedRealtime() >= e.openUntilElapsed
+    /** Hard to unlock: only [Unlock.submit] calls this, after the wait and the task. */
+    fun remove(pkg: String) {
+        locked = locked - pkg
+        openUntil.remove(pkg)
+        Prefs.lockedJson = toJson(apps())
+        notifyChanged()
     }
 
-    /** If [pkg] is open only for a limited time, how many ms until it blocks again. Else null. */
-    fun msUntilBlocked(pkg: String): Long? {
-        val e = entries[pkg] ?: return null
-        if (!e.rule.locked) return null
-        val left = e.openUntilElapsed - SystemClock.elapsedRealtime()
-        return if (left > 0) left else null
+    fun grantOpen(target: String, ms: Long) {
+        openUntil[target] = SystemClock.elapsedRealtime() + ms
+        notifyChanged()
     }
 
-    fun label(pkg: String): String = entries[pkg]?.rule?.name ?: pkg
+    fun isOpen(target: String): Boolean =
+        (openUntil[target] ?: 0L) > SystemClock.elapsedRealtime()
 
-    private fun toJson(rules: List<AppRule>): String {
+    fun isBlocked(pkg: String): Boolean = pkg in locked && !isOpen(pkg)
+
+    fun remainingMs(target: String): Long =
+        ((openUntil[target] ?: 0L) - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+
+    /** Ms until the soonest open window ends, or null if none is open. */
+    fun nextExpiryMs(): Long? {
+        val now = SystemClock.elapsedRealtime()
+        return openUntil.values.map { it - now }.filter { it > 0 }.minOrNull()
+    }
+
+    fun label(pkg: String): String = locked[pkg] ?: pkg
+
+    private fun toJson(apps: List<LockedApp>): String {
         val arr = JSONArray()
-        rules.forEach {
-            arr.put(
-                JSONObject()
-                    .put("pkg", it.pkg)
-                    .put("name", it.name)
-                    .put("locked", it.locked)
-                    .put("until", it.unlockUntil ?: JSONObject.NULL)
-                    .put("by", it.addedBy)
-            )
-        }
+        apps.forEach { arr.put(JSONObject().put("pkg", it.pkg).put("name", it.name)) }
         return arr.toString()
     }
 
-    private fun fromJson(s: String): List<AppRule> = runCatching {
+    private fun fromJson(s: String): List<LockedApp> = runCatching {
         val arr = JSONArray(s)
         (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
-            AppRule(
-                pkg = o.getString("pkg"),
-                name = o.getString("name"),
-                locked = o.getBoolean("locked"),
-                unlockUntil = if (o.isNull("until")) null else o.getLong("until"),
-                addedBy = o.optString("by"),
-            )
+            LockedApp(o.getString("pkg"), o.getString("name"))
         }
     }.getOrDefault(emptyList())
 }
