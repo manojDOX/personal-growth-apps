@@ -13,6 +13,17 @@ class GuardDeviceAdmin : DeviceAdminReceiver() {
         Hardening.apply(context)
     }
 
-    override fun onDisableRequested(context: Context, intent: Intent): CharSequence =
-        "Turning this off weakens the lock your friend set up."
+    /**
+     * Android calls this when "Deactivate" is tapped, whatever the phone brand calls that button,
+     * and before the admin is actually turned off. We leave the screen so it cannot be confirmed.
+     */
+    override fun onDisableRequested(context: Context, intent: Intent): CharSequence {
+        LockAccessibilityService.adminDisableRequested()
+        return DISABLE_WARNING
+    }
+
+    companion object {
+        /** Shown in the confirm dialog. The accessibility service also looks for it on screen. */
+        const val DISABLE_WARNING = "Turning this off weakens the lock your friend set up."
+    }
 }

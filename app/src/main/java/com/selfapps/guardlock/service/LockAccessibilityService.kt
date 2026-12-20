@@ -55,6 +55,7 @@ class LockAccessibilityService : AccessibilityService() {
     }
 
     override fun onServiceConnected() {
+        instance = this
         LockEngine.addListener(onChanged)
         SystemGuard.watchedUris().forEach {
             contentResolver.registerContentObserver(it, false, settingsObserver)
@@ -74,7 +75,9 @@ class LockAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
         val pkg = event.packageName?.toString() ?: return
-        val watched = pkg == SETTINGS || pkg == SYSTEM_UI
+        // Some brands put the device admin page outside the Settings package.
+        val watched = pkg == SETTINGS || pkg == SYSTEM_UI ||
+            event.className?.contains("DeviceAdmin") == true
 
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
             if (watched) scanNow()
@@ -134,15 +137,26 @@ class LockAccessibilityService : AccessibilityService() {
         }
 
         val addUser = Prefs.protectUsers && texts.any { it in USER_CREATION_TEXTS }
-        val tamper = Prefs.protectSettings && !LockEngine.isOpen(LockEngine.SETTINGS) &&
-            texts.any { it.contains("guardlock") } && texts.any { it in DANGER_TEXTS }
+        // The "turn off device admin?" dialog carries our own warning text. This catches it if
+        // it is reopened from Recents.
+        val warning = GuardDeviceAdmin.DISABLE_WARNING.lowercase()
+        val tamper = settingsGuarded() && (
+            texts.any { it.contains(warning) } ||
+                texts.any { it.contains("guardlock") } &&
+                texts.any { it in DANGER_TEXTS || it.startsWith("deactivate") }
+            )
         if (!addUser && !tamper) return
 
+        leave(if (tamper) SETTINGS_LOCKED else "Adding users or profiles is blocked by GuardLock")
+    }
+
+    private fun settingsGuarded() = Prefs.protectSettings && !LockEngine.isOpen(LockEngine.SETTINGS)
+
+    private fun leave(msg: String) {
         performGlobalAction(GLOBAL_ACTION_HOME)
+        val now = SystemClock.elapsedRealtime()
         if (now - lastToast > 3000) {
             lastToast = now
-            val msg = if (tamper) "GuardLock settings are locked. Request access in the app."
-            else "Adding users or profiles is blocked by GuardLock"
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         }
     }
@@ -168,19 +182,29 @@ class LockAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        instance = null
         LockEngine.removeListener(onChanged)
         contentResolver.unregisterContentObserver(settingsObserver)
         handler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
-    private companion object {
-        const val SETTINGS = "com.android.settings"
-        const val SYSTEM_UI = "com.android.systemui"
+    companion object {
+        /** The running service, or null. Lets [GuardDeviceAdmin] ask it to leave a screen. */
+        @Volatile
+        private var instance: LockAccessibilityService? = null
+
+        fun adminDisableRequested() {
+            instance?.run { if (settingsGuarded()) leave(SETTINGS_LOCKED) }
+        }
+
+        private const val SETTINGS = "com.android.settings"
+        private const val SYSTEM_UI = "com.android.systemui"
+        private const val SETTINGS_LOCKED = "GuardLock settings are locked. Request access in the app."
 
         // Exact on-screen texts that only appear on the "add a user / guest / profile" screens.
         // ("Multiple users" is left out on purpose: it is also a normal row on the System page.)
-        val USER_CREATION_TEXTS = setOf(
+        private val USER_CREATION_TEXTS = setOf(
             "allow multiple users",
             "add user",
             "add guest",
@@ -193,15 +217,13 @@ class LockAccessibilityService : AccessibilityService() {
         )
 
         // Buttons/switches that appear on the page of ONE app only when you can stop or remove it.
-        // Combined with the text "guardlock" on the same screen.
-        val DANGER_TEXTS = setOf(
+        // Combined with the text "guardlock" on the same screen. Any "deactivate..." counts too.
+        private val DANGER_TEXTS = setOf(
             "force stop",
             "uninstall",
             "disable",
             "use guardlock",
             "use service",
-            "deactivate this device admin app",
-            "deactivate",
         )
     }
 }
