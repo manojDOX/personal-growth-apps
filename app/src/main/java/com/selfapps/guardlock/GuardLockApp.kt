@@ -3,6 +3,7 @@ package com.selfapps.guardlock
 import android.app.Application
 import com.selfapps.guardlock.data.Prefs
 import com.selfapps.guardlock.lock.LockEngine
+import com.selfapps.guardlock.service.AccessibilityKeeper
 import com.selfapps.guardlock.service.Hardening
 
 class GuardLockApp : Application() {
@@ -15,6 +16,7 @@ class GuardLockApp : Application() {
         }
         LockEngine.load()
         Hardening.apply(this)
+        AccessibilityKeeper.start(this)
     }
 
     companion object {

@@ -58,11 +58,14 @@ class LockAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         instance = this
+        Prefs.keepAccessibility = true
         LockEngine.addListener(onChanged)
         SystemGuard.watchedUris().forEach {
             contentResolver.registerContentObserver(it, false, settingsObserver)
         }
         refresh()
+        // If we were just switched back on, the screen in front may already be a Settings page.
+        handler.postDelayed(rescan, 250)
     }
 
     /** Re-apply everything that depends on rules or time. Runs on change, and once per expiry. */

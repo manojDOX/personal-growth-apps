@@ -57,6 +57,17 @@ object Prefs {
         }
 
     /**
+     * True once the lock service has run. From then on [com.selfapps.guardlock.service.AccessibilityKeeper]
+     * puts the Accessibility switch back if the phone clears it. Cleared when it is turned off
+     * during an unlocked Settings window.
+     */
+    var keepAccessibility: Boolean
+        get() = sp.getBoolean("keepAccessibility", false)
+        set(value) {
+            sp.edit().putBoolean("keepAccessibility", value).apply()
+        }
+
+    /**
      * Counts phone restarts. A pending unlock request is cancelled by a restart, because after a
      * restart the monotonic clock starts again and we would have to trust the (changeable) wall clock.
      */
