@@ -13,6 +13,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 import com.selfapps.guardlock.data.Prefs
 import com.selfapps.guardlock.lock.LockEngine
+import com.selfapps.guardlock.lock.Perms
 import com.selfapps.guardlock.lock.SystemGuard
 import com.selfapps.guardlock.ui.LockActivity
 
@@ -46,6 +47,7 @@ class LockAccessibilityService : AccessibilityService() {
     private var contentEvents = false
 
     private val refresh = Runnable { refresh() }
+    private val rescan = Runnable { scanNow() }
     private val onChanged: () -> Unit = { handler.post(refresh) }
 
     private val settingsObserver = object : ContentObserver(handler) {
@@ -86,7 +88,13 @@ class LockAccessibilityService : AccessibilityService() {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
 
         setContentEvents(watched)
-        if (watched) scanNow()
+        if (watched) {
+            scanNow()
+            // The page is often still empty when the window opens. Look again once it has drawn.
+            handler.removeCallbacks(rescan)
+            handler.postDelayed(rescan, 150)
+            handler.postDelayed(rescan, 500)
+        }
 
         // Notification shade / keyboard windows appear over the real app; don't treat them as
         // "the app the user is in", or we'd stop watching the app underneath.
@@ -125,7 +133,11 @@ class LockAccessibilityService : AccessibilityService() {
     private fun scanNow() {
         if (!Prefs.protectUsers && !Prefs.protectSettings) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastScan < 80) return
+        if (now - lastScan < 80) {
+            // Don't drop it: a screen that finished loading in this gap would never be checked.
+            handler.postDelayed(rescan, 100)
+            return
+        }
         lastScan = now
 
         val root = rootInActiveWindow ?: return
@@ -140,8 +152,13 @@ class LockAccessibilityService : AccessibilityService() {
         // The "turn off device admin?" dialog carries our own warning text. This catches it if
         // it is reopened from Recents.
         val warning = GuardDeviceAdmin.DISABLE_WARNING.lowercase()
+        // Once GuardLock is a device admin, the whole "Device admin apps" area is off limits:
+        // that list, the page for one admin, and Settings search results that show them.
+        // (Before that, setup must still be able to open the activation page.)
+        val adminArea = texts.any { it.contains("device admin") } && Perms.deviceAdmin(this)
         val tamper = settingsGuarded() && (
-            texts.any { it.contains(warning) } ||
+            adminArea ||
+                texts.any { it.contains(warning) } ||
                 texts.any { it.contains("guardlock") } &&
                 texts.any { it in DANGER_TEXTS || it.startsWith("deactivate") }
             )
