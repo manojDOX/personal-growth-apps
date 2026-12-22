@@ -65,7 +65,9 @@ class LockAccessibilityService : AccessibilityService() {
         }
         refresh()
         // If we were just switched back on, the screen in front may already be a Settings page.
-        handler.postDelayed(rescan, 250)
+        // Right after connecting the window is often not readable yet, so look a few times.
+        handler.removeCallbacks(rescan)
+        longArrayOf(250, 600, 1200, 2500).forEach { handler.postDelayed(rescan, it) }
     }
 
     /** Re-apply everything that depends on rules or time. Runs on change, and once per expiry. */
